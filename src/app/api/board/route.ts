@@ -1,83 +1,93 @@
 import { NextResponse } from "next/server";
-import { getDbSnapshot } from "@/lib/store";
+import { ensureSchema, getSql, type TwinEntryRow } from "@/lib/db";
 
 export const dynamic = "force-dynamic";
 
 export async function GET() {
-  const db = getDbSnapshot();
-  const entries = [...db.twinEntries].sort(
-    (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
-  );
+  try {
+    await ensureSchema();
+    const sql = getSql();
 
-  // Build ordered list of matched pairs (by match time)
-  const seenPairCodes = new Set<string>();
-  const matchedPairs: Array<{
-    position: number;
-    twinCode: string;
-    matchedAt: string | null;
-    twins: Array<{
-      fullName: string;
-      email: string;
-      contactHandle: string | null;
-    }>;
-  }> = [];
+    const entries = (await sql`
+      SELECT id, email, full_name, contact_handle, prefix, number, twin_code, status, matched_with_id, created_at, matched_at
+      FROM twin_entries
+      ORDER BY created_at ASC
+    `) as TwinEntryRow[];
 
-  const matchedEntries = entries
-    .filter((e) => e.status === "matched")
-    .sort(
-      (a, b) =>
-        new Date(a.matchedAt ?? a.createdAt).getTime() -
-        new Date(b.matchedAt ?? b.createdAt).getTime()
-    );
+    const seenPairCodes = new Set<string>();
+    const matchedPairs: Array<{
+      position: number;
+      twinCode: string;
+      matchedAt: string | null;
+      twins: Array<{
+        fullName: string;
+        email: string;
+        contactHandle: string | null;
+      }>;
+    }> = [];
 
-  for (const entry of matchedEntries) {
-    if (seenPairCodes.has(entry.twinCode)) continue;
-    const partner = entries.find((e) => e.id === entry.matchedWithId);
-    if (!partner) continue;
-    seenPairCodes.add(entry.twinCode);
-    matchedPairs.push({
-      position: matchedPairs.length + 1,
-      twinCode: entry.twinCode,
-      matchedAt: entry.matchedAt,
-      twins: [
-        {
-          fullName: entry.fullName,
-          email: entry.email,
-          contactHandle: entry.contactHandle,
-        },
-        {
-          fullName: partner.fullName,
-          email: partner.email,
-          contactHandle: partner.contactHandle,
-        },
-      ],
-    });
-  }
+    const matchedEntries = entries
+      .filter((e) => e.status === "matched")
+      .sort(
+        (a, b) =>
+          new Date(a.matched_at ?? a.created_at).getTime() -
+          new Date(b.matched_at ?? b.created_at).getTime()
+      );
 
-  // Everyone else in order of joining
-  const waitingList = entries
-    .filter((e) => e.status === "waiting")
-    .map((e, idx) => ({
+    for (const entry of matchedEntries) {
+      if (seenPairCodes.has(entry.twin_code)) continue;
+      const partner = entries.find((e) => e.id === entry.matched_with_id);
+      if (!partner) continue;
+      seenPairCodes.add(entry.twin_code);
+      matchedPairs.push({
+        position: matchedPairs.length + 1,
+        twinCode: entry.twin_code,
+        matchedAt: entry.matched_at,
+        twins: [
+          {
+            fullName: entry.full_name,
+            email: entry.email,
+            contactHandle: entry.contact_handle,
+          },
+          {
+            fullName: partner.full_name,
+            email: partner.email,
+            contactHandle: partner.contact_handle,
+          },
+        ],
+      });
+    }
+
+    const waitingList = entries
+      .filter((e) => e.status === "waiting")
+      .map((e, idx) => ({
+        position: idx + 1,
+        fullName: e.full_name,
+        email: e.email,
+        twinCode: e.twin_code,
+        createdAt: e.created_at,
+      }));
+
+    const allStudents = entries.map((e, idx) => ({
       position: idx + 1,
-      fullName: e.fullName,
+      fullName: e.full_name,
       email: e.email,
-      twinCode: e.twinCode,
-      createdAt: e.createdAt,
+      twinCode: e.twin_code,
+      status: e.status,
+      createdAt: e.created_at,
     }));
 
-  // Combined overall position table (1, 2, 3...)
-  const allStudents = entries.map((e, idx) => ({
-    position: idx + 1,
-    fullName: e.fullName,
-    email: e.email,
-    twinCode: e.twinCode,
-    status: e.status,
-    createdAt: e.createdAt,
-  }));
-
-  return NextResponse.json({
-    matchedPairs,
-    waitingList,
-    allStudents,
-  });
+    return NextResponse.json({
+      matchedPairs,
+      waitingList,
+      allStudents,
+    });
+  } catch (err) {
+    console.error("/api/board error:", err);
+    return NextResponse.json({
+      matchedPairs: [],
+      waitingList: [],
+      allStudents: [],
+    });
+  }
 }

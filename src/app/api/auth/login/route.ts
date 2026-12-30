@@ -5,7 +5,7 @@ import {
   validateAdypuEmail,
   validateFullName,
 } from "@/lib/validation";
-import { withTransaction } from "@/lib/store";
+import { ensureSchema, getSql, type StudentRow, type TwinEntryRow } from "@/lib/db";
 import { setSessionCookie } from "@/lib/session";
 
 export async function POST(request: Request) {
@@ -28,74 +28,78 @@ export async function POST(request: Request) {
 
     const contactHandle = normalizeContactHandle(body.contactHandle);
 
-    const result = await withTransaction((db) => {
-      const now = new Date().toISOString();
-      let student = db.students.find((s) => s.email === emailCheck.email);
+    await ensureSchema();
+    const sql = getSql();
+    const id = crypto.randomUUID();
 
-      if (!student) {
-        student = {
-          id: crypto.randomUUID(),
-          email: emailCheck.email,
-          fullName: nameCheck.fullName,
-          contactHandle,
-          createdAt: now,
-          updatedAt: now,
-        };
-        db.students.push(student);
-      } else {
-        student.fullName = nameCheck.fullName;
-        if (contactHandle !== null) {
-          student.contactHandle = contactHandle;
-        }
-        student.updatedAt = now;
-      }
+    const students = (await sql`
+      INSERT INTO students (id, email, full_name, contact_handle)
+      VALUES (${id}, ${emailCheck.email}, ${nameCheck.fullName}, ${contactHandle})
+      ON CONFLICT (email) DO UPDATE SET
+        full_name = EXCLUDED.full_name,
+        contact_handle = COALESCE(EXCLUDED.contact_handle, students.contact_handle),
+        updated_at = now()
+      RETURNING id, email, full_name, contact_handle, created_at, updated_at
+    `) as StudentRow[];
 
-      const entry = db.twinEntries.find((e) => e.email === emailCheck.email) ?? null;
-      if (entry) {
-        entry.fullName = student.fullName;
-        entry.contactHandle = student.contactHandle;
-      }
+    const student = students[0];
 
-      const partner =
-        entry && entry.status === "matched" && entry.matchedWithId
-          ? db.twinEntries.find((e) => e.id === entry.matchedWithId) ?? null
-          : null;
+    await sql`
+      UPDATE twin_entries
+      SET full_name = ${student.full_name},
+          contact_handle = ${student.contact_handle}
+      WHERE email = ${student.email}
+    `;
 
-      return {
-        student: {
-          email: student.email,
-          fullName: student.fullName,
-          contactHandle: student.contactHandle,
-        },
-        entry: entry
-          ? {
-              prefix: entry.prefix,
-              number: entry.number,
-              twinCode: entry.twinCode,
-              status: entry.status,
-              createdAt: entry.createdAt,
-              matchedAt: entry.matchedAt,
-            }
-          : null,
-        partner: partner
-          ? {
-              fullName: partner.fullName,
-              email: partner.email,
-              contactHandle: partner.contactHandle,
-            }
-          : null,
-      };
-    });
+    const entries = (await sql`
+      SELECT id, email, full_name, contact_handle, prefix, number, twin_code, status, matched_with_id, created_at, matched_at
+      FROM twin_entries
+      WHERE email = ${student.email}
+      LIMIT 1
+    `) as TwinEntryRow[];
+
+    const entry = entries[0] ?? null;
+    let partner: TwinEntryRow | null = null;
+
+    if (entry && entry.status === "matched" && entry.matched_with_id) {
+      const partners = (await sql`
+        SELECT id, email, full_name, contact_handle, prefix, number, twin_code, status, matched_with_id, created_at, matched_at
+        FROM twin_entries
+        WHERE id = ${entry.matched_with_id}
+        LIMIT 1
+      `) as TwinEntryRow[];
+      partner = partners[0] ?? null;
+    }
 
     await setSessionCookie(emailCheck.email);
 
     return NextResponse.json({
       ok: true,
-      student: result.student,
-      entry: result.entry,
-      partner: result.partner,
+      student: {
+        email: student.email,
+        fullName: student.full_name,
+        contactHandle: student.contact_handle,
+      },
+      entry: entry
+        ? {
+            prefix: entry.prefix,
+            number: entry.number,
+            twinCode: entry.twin_code,
+            status: entry.status,
+            createdAt: entry.created_at,
+            matchedAt: entry.matched_at,
+          }
+        : null,
+      partner: partner
+        ? {
+            fullName: partner.full_name,
+            email: partner.email,
+            contactHandle: partner.contact_handle,
+          }
+        : null,
     });
-  } catch {
+  } catch (err) {
+    console.error("Login error:", err);
     return NextResponse.json(
       { error: "Unable to sign in right now. Please try again." },
       { status: 500 }

@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import { NextResponse } from "next/server";
 import { getSession } from "@/lib/session";
-import { withTransaction } from "@/lib/store";
+import { ensureSchema, getSql, type StudentRow, type TwinEntryRow } from "@/lib/db";
 import { validateTwinCode } from "@/lib/validation";
 
 export async function POST(request: Request) {
@@ -9,7 +9,7 @@ export async function POST(request: Request) {
     const session = await getSession();
     if (!session) {
       return NextResponse.json(
-        { error: "Please verify your @adypu.edu.in email first." },
+        { error: "Please enter your @adypu.edu.in email first." },
         { status: 401 }
       );
     }
@@ -24,120 +24,132 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: codeCheck.error }, { status: 400 });
     }
 
-    const txResult = await withTransaction((db) => {
-      const student = db.students.find((s) => s.email === session.email);
-      if (!student) {
-        return {
-          ok: false as const,
-          status: 401,
-          error: "Student profile not found. Please sign in again.",
-        };
-      }
+    await ensureSchema();
+    const sql = getSql();
 
-      // STRICT RULE 1: One Twin Code per email ID
-      const existingForEmail = db.twinEntries.find((e) => e.email === session.email);
-      if (existingForEmail) {
-        const partner =
-          existingForEmail.status === "matched" && existingForEmail.matchedWithId
-            ? db.twinEntries.find((e) => e.id === existingForEmail.matchedWithId) ?? null
-            : null;
-        return {
-          ok: false as const,
-          status: 409,
-          error: `You already locked your Twin Code (${existingForEmail.twinCode}). Only one code is allowed per email.`,
-          entry: existingForEmail,
-          partner,
-        };
-      }
+    const students = (await sql`
+      SELECT id, email, full_name, contact_handle, created_at, updated_at
+      FROM students
+      WHERE email = ${session.email}
+      LIMIT 1
+    `) as StudentRow[];
 
-      // STRICT RULE 2: Max 2 students per exact Twin Code
-      const claimsForCode = db.twinEntries.filter((e) => e.twinCode === codeCheck.twinCode);
-      if (claimsForCode.length >= 2) {
-        return {
-          ok: false as const,
-          status: 409,
-          error:
-            "This Twin Code has already been paired! Please double-check your code word and number.",
-        };
-      }
-
-      const now = new Date().toISOString();
-      const newEntry = {
-        id: crypto.randomUUID(),
-        email: student.email,
-        fullName: student.fullName,
-        contactHandle: student.contactHandle,
-        prefix: codeCheck.prefix,
-        number: codeCheck.number,
-        twinCode: codeCheck.twinCode,
-        status: "waiting" as "waiting" | "matched",
-        matchedWithId: null as string | null,
-        createdAt: now,
-        matchedAt: null as string | null,
-      };
-
-      let matchedPartner = null;
-
-      if (claimsForCode.length === 1) {
-        const waitingTwin = claimsForCode[0];
-        if (waitingTwin.email === student.email) {
-          return {
-            ok: false as const,
-            status: 409,
-            error: "You have already submitted this Twin Code.",
-          };
-        }
-
-        // MATCHED!
-        newEntry.status = "matched";
-        newEntry.matchedWithId = waitingTwin.id;
-        newEntry.matchedAt = now;
-
-        waitingTwin.status = "matched";
-        waitingTwin.matchedWithId = newEntry.id;
-        waitingTwin.matchedAt = now;
-
-        matchedPartner = {
-          fullName: waitingTwin.fullName,
-          email: waitingTwin.email,
-          contactHandle: waitingTwin.contactHandle,
-        };
-      }
-
-      db.twinEntries.push(newEntry);
-
-      return {
-        ok: true as const,
-        matched: Boolean(matchedPartner),
-        entry: {
-          prefix: newEntry.prefix,
-          number: newEntry.number,
-          twinCode: newEntry.twinCode,
-          status: newEntry.status,
-          createdAt: newEntry.createdAt,
-          matchedAt: newEntry.matchedAt,
-        },
-        partner: matchedPartner,
-      };
-    });
-
-    if (!txResult.ok) {
+    const student = students[0];
+    if (!student) {
       return NextResponse.json(
-        {
-          error: txResult.error,
-          entry: "entry" in txResult ? txResult.entry : undefined,
-        },
-        { status: txResult.status }
+        { error: "Student profile not found. Please sign in again." },
+        { status: 401 }
       );
     }
 
+    // STRICT RULE 1: One Twin Code per email ID
+    const existingForEmail = (await sql`
+      SELECT id, email, full_name, contact_handle, prefix, number, twin_code, status, matched_with_id, created_at, matched_at
+      FROM twin_entries
+      WHERE email = ${session.email}
+      LIMIT 1
+    `) as TwinEntryRow[];
+
+    if (existingForEmail.length > 0) {
+      const existing = existingForEmail[0];
+      return NextResponse.json(
+        {
+          error: `You already locked your Twin Code (${existing.twin_code}). Only one code is allowed per email.`,
+          entry: {
+            prefix: existing.prefix,
+            number: existing.number,
+            twinCode: existing.twin_code,
+            status: existing.status,
+            createdAt: existing.created_at,
+            matchedAt: existing.matched_at,
+          },
+        },
+        { status: 409 }
+      );
+    }
+
+    // STRICT RULE 2: Max 2 students per exact Twin Code
+    const claimsForCode = (await sql`
+      SELECT id, email, full_name, contact_handle, prefix, number, twin_code, status, matched_with_id, created_at, matched_at
+      FROM twin_entries
+      WHERE twin_code = ${codeCheck.twinCode}
+      ORDER BY created_at ASC
+    `) as TwinEntryRow[];
+
+    if (claimsForCode.length >= 2) {
+      return NextResponse.json(
+        {
+          error:
+            "This Twin Code has already been paired! Please double-check your code word and number.",
+        },
+        { status: 409 }
+      );
+    }
+
+    const newId = crypto.randomUUID();
+    const now = new Date().toISOString();
+
+    if (claimsForCode.length === 1) {
+      const waitingTwin = claimsForCode[0];
+      if (waitingTwin.email === student.email) {
+        return NextResponse.json(
+          { error: "You have already submitted this Twin Code." },
+          { status: 409 }
+        );
+      }
+
+      // Atomic insert + cross-link as matched
+      await sql`
+        INSERT INTO twin_entries (id, email, full_name, contact_handle, prefix, number, twin_code, status, matched_with_id, created_at, matched_at)
+        VALUES (${newId}, ${student.email}, ${student.full_name}, ${student.contact_handle}, ${codeCheck.prefix}, ${codeCheck.number}, ${codeCheck.twinCode}, 'matched', ${waitingTwin.id}, ${now}, ${now})
+      `;
+      await sql`
+        UPDATE twin_entries
+        SET status = 'matched',
+            matched_with_id = ${newId},
+            matched_at = ${now}
+        WHERE id = ${waitingTwin.id} AND status = 'waiting'
+      `;
+
+      return NextResponse.json({
+        ok: true,
+        matched: true,
+        entry: {
+          prefix: codeCheck.prefix,
+          number: codeCheck.number,
+          twinCode: codeCheck.twinCode,
+          status: "matched",
+          createdAt: now,
+          matchedAt: now,
+        },
+        partner: {
+          fullName: waitingTwin.full_name,
+          email: waitingTwin.email,
+          contactHandle: waitingTwin.contact_handle,
+        },
+      });
+    }
+
+    await sql`
+      INSERT INTO twin_entries (id, email, full_name, contact_handle, prefix, number, twin_code, status, created_at)
+      VALUES (${newId}, ${student.email}, ${student.full_name}, ${student.contact_handle}, ${codeCheck.prefix}, ${codeCheck.number}, ${codeCheck.twinCode}, 'waiting', ${now})
+    `;
+
     return NextResponse.json({
       ok: true,
-      matched: txResult.matched,
-      entry: txResult.entry,
-      partner: txResult.partner,
+      matched: false,
+      entry: {
+        prefix: codeCheck.prefix,
+        number: codeCheck.number,
+        twinCode: codeCheck.twinCode,
+        status: "waiting",
+        createdAt: now,
+        matchedAt: null,
+      },
+      partner: null,
     });
-  } catch {
+  } catch (err) {
+    console.error("/api/twin/submit error:", err);
     return NextResponse.json(
       { error: "Unable to submit Twin Code right now." },
       { status: 500 }

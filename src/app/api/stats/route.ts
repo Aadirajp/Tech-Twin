@@ -1,16 +1,38 @@
 import { NextResponse } from "next/server";
-import { getDbSnapshot } from "@/lib/store";
+import { ensureSchema, getSql } from "@/lib/db";
 
 export const dynamic = "force-dynamic";
 
 export async function GET() {
-  const db = getDbSnapshot();
-  const matchedEntries = db.twinEntries.filter((e) => e.status === "matched").length;
-  const waitingCount = db.twinEntries.filter((e) => e.status === "waiting").length;
+  try {
+    await ensureSchema();
+    const sql = getSql();
 
-  return NextResponse.json({
-    totalEntries: db.twinEntries.length,
-    matchedPairs: Math.floor(matchedEntries / 2),
-    waitingCount,
-  });
+    const rows = (await sql`
+      SELECT
+        COUNT(*)::int AS total_entries,
+        COUNT(*) FILTER (WHERE status = 'matched')::int AS matched_entries,
+        COUNT(*) FILTER (WHERE status = 'waiting')::int AS waiting_count
+      FROM twin_entries
+    `) as Array<{
+      total_entries: number;
+      matched_entries: number;
+      waiting_count: number;
+    }>;
+
+    const r = rows[0] ?? { total_entries: 0, matched_entries: 0, waiting_count: 0 };
+
+    return NextResponse.json({
+      totalEntries: r.total_entries,
+      matchedPairs: Math.floor(r.matched_entries / 2),
+      waitingCount: r.waiting_count,
+    });
+  } catch (err) {
+    console.error("/api/stats error:", err);
+    return NextResponse.json({
+      totalEntries: 0,
+      matchedPairs: 0,
+      waitingCount: 0,
+    });
+  }
 }

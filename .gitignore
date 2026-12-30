@@ -9,6 +9,7 @@
 
 # local database & secrets
 /data/
+.neon
 .env*.local
 .env
 
@@ -16,3 +17,4 @@
 .DS_Store
 *.tsbuildinfo
 next-env.d.ts
+.neon
