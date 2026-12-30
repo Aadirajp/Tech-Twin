@@ -13,12 +13,14 @@ import {
   Mail,
   User,
   AtSign,
-  KeyRound,
+  Users,
+  Trophy,
+  Clock,
 } from "lucide-react";
 import { PixelGridBackground } from "./PixelGridBackground";
 import { TwinBotsMascot } from "./TwinBotsMascot";
 import { StoryCard } from "./StoryCard";
-import { CODE_PREFIX_SUGGESTIONS, validateAdypuEmail } from "@/lib/validation";
+import { validateAdypuEmail } from "@/lib/validation";
 
 interface StudentInfo {
   email: string;
@@ -47,23 +49,66 @@ interface StatsInfo {
   waitingCount: number;
 }
 
-type Step = "loading" | "email" | "otp" | "code" | "waiting" | "matched";
+interface BoardMatchedPair {
+  position: number;
+  twinCode: string;
+  matchedAt: string | null;
+  twins: Array<{
+    fullName: string;
+    email: string;
+    contactHandle: string | null;
+  }>;
+}
+
+interface BoardWaitingItem {
+  position: number;
+  fullName: string;
+  email: string;
+  twinCode: string;
+  createdAt: string;
+}
+
+interface BoardStudentItem {
+  position: number;
+  fullName: string;
+  email: string;
+  twinCode: string;
+  status: "waiting" | "matched";
+  createdAt: string;
+}
+
+interface BoardData {
+  matchedPairs: BoardMatchedPair[];
+  waitingList: BoardWaitingItem[];
+  allStudents: BoardStudentItem[];
+}
+
+type Step = "loading" | "email" | "code" | "waiting" | "matched";
+type BoardTab = "all" | "matched" | "waiting";
 
 export function TechTwinApp() {
   const [step, setStep] = useState<Step>("loading");
   const [student, setStudent] = useState<StudentInfo | null>(null);
   const [entry, setEntry] = useState<EntryInfo | null>(null);
   const [partner, setPartner] = useState<PartnerInfo | null>(null);
-  const [stats, setStats] = useState<StatsInfo>({ totalEntries: 0, matchedPairs: 0, waitingCount: 0 });
+  const [stats, setStats] = useState<StatsInfo>({
+    totalEntries: 0,
+    matchedPairs: 0,
+    waitingCount: 0,
+  });
+  const [board, setBoard] = useState<BoardData>({
+    matchedPairs: [],
+    waitingList: [],
+    allStudents: [],
+  });
+  const [boardTab, setBoardTab] = useState<BoardTab>("all");
 
   // Form states
   const [fullName, setFullName] = useState("");
   const [email, setEmail] = useState("");
   const [contactHandle, setContactHandle] = useState("");
-  const [otp, setOtp] = useState("");
-  const [devOtp, setDevOtp] = useState<string | null>(null);
 
-  const [prefix, setPrefix] = useState("FLAME");
+  const [prefix, setPrefix] = useState("");
   const [codeNumber, setCodeNumber] = useState("");
   const [showConfirm, setShowConfirm] = useState(false);
 
@@ -71,15 +116,20 @@ export function TechTwinApp() {
   const [submitting, setSubmitting] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
 
-  const fetchStats = useCallback(async () => {
+  const fetchStatsAndBoard = useCallback(async () => {
     try {
-      const res = await fetch("/api/stats", { cache: "no-store" });
-      if (res.ok) {
-        const data = (await res.json()) as StatsInfo;
-        setStats(data);
+      const [statsRes, boardRes] = await Promise.all([
+        fetch("/api/stats", { cache: "no-store" }),
+        fetch("/api/board", { cache: "no-store" }),
+      ]);
+      if (statsRes.ok) {
+        setStats((await statsRes.json()) as StatsInfo);
+      }
+      if (boardRes.ok) {
+        setBoard((await boardRes.json()) as BoardData);
       }
     } catch {
-      // ignore stats errors
+      // ignore background fetch errors
     }
   }, []);
 
@@ -120,10 +170,10 @@ export function TechTwinApp() {
 
   useEffect(() => {
     fetchSession();
-    fetchStats();
-  }, [fetchSession, fetchStats]);
+    fetchStatsAndBoard();
+  }, [fetchSession, fetchStatsAndBoard]);
 
-  async function handleRequestOtp(e: React.FormEvent) {
+  async function handleLogin(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
 
@@ -140,7 +190,7 @@ export function TechTwinApp() {
 
     setSubmitting(true);
     try {
-      const res = await fetch("/api/auth/request-otp", {
+      const res = await fetch("/api/auth/login", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -152,60 +202,19 @@ export function TechTwinApp() {
       const data = (await res.json()) as {
         ok?: boolean;
         error?: string;
-        email?: string;
-        devOtp?: string;
-      };
-
-      if (!res.ok) {
-        setError(data.error ?? "Could not send verification code.");
-        return;
-      }
-
-      setEmail(data.email ?? emailCheck.email);
-      setDevOtp(data.devOtp ?? null);
-      setOtp("");
-      setStep("otp");
-    } catch {
-      setError("Network error. Please try again.");
-    } finally {
-      setSubmitting(false);
-    }
-  }
-
-  async function handleVerifyOtp(e: React.FormEvent) {
-    e.preventDefault();
-    setError(null);
-
-    const cleanOtp = otp.trim().replace(/\D/g, "");
-    if (cleanOtp.length !== 6) {
-      setError("Enter the 6-digit verification code.");
-      return;
-    }
-
-    setSubmitting(true);
-    try {
-      const res = await fetch("/api/auth/verify-otp", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email, otp: cleanOtp }),
-      });
-      const data = (await res.json()) as {
-        ok?: boolean;
-        error?: string;
         student?: StudentInfo;
         entry?: EntryInfo | null;
         partner?: PartnerInfo | null;
       };
 
       if (!res.ok) {
-        setError(data.error ?? "Invalid verification code.");
+        setError(data.error ?? "Unable to continue. Please check your details.");
         return;
       }
 
       setStudent(data.student ?? null);
       setEntry(data.entry ?? null);
       setPartner(data.partner ?? null);
-      setDevOtp(null);
 
       if (!data.entry) {
         setStep("code");
@@ -214,7 +223,7 @@ export function TechTwinApp() {
       } else {
         setStep("waiting");
       }
-      fetchStats();
+      fetchStatsAndBoard();
     } catch {
       setError("Network error. Please try again.");
     } finally {
@@ -229,11 +238,11 @@ export function TechTwinApp() {
     const cleanNumber = codeNumber.trim().replace(/\D/g, "");
 
     if (cleanPrefix.length < 2) {
-      setError("Enter a valid code word (e.g. FLAME, STORM).");
+      setError("Enter at least 2 CAPITAL letters (A–Z only).");
       return;
     }
     if (cleanNumber.length < 2 || cleanNumber.length > 4) {
-      setError("Enter a 2 to 4 digit number (e.g. 980).");
+      setError("Enter a 2 to 4 digit number.");
       return;
     }
     setPrefix(cleanPrefix);
@@ -274,7 +283,7 @@ export function TechTwinApp() {
       }
       setPartner(data.partner ?? null);
       setStep(data.matched ? "matched" : "waiting");
-      fetchStats();
+      fetchStatsAndBoard();
     } catch {
       setShowConfirm(false);
       setError("Network error. Please try again.");
@@ -285,8 +294,7 @@ export function TechTwinApp() {
 
   async function handleRefreshStatus() {
     setRefreshing(true);
-    await fetchSession();
-    await fetchStats();
+    await Promise.all([fetchSession(), fetchStatsAndBoard()]);
     setTimeout(() => setRefreshing(false), 350);
   }
 
@@ -295,14 +303,14 @@ export function TechTwinApp() {
     setStudent(null);
     setEntry(null);
     setPartner(null);
-    setOtp("");
-    setDevOtp(null);
     setError(null);
+    setPrefix("");
+    setCodeNumber("");
     setStep("email");
   }
 
-  const previewPrefix = prefix.trim().toUpperCase().replace(/[^A-Z]/g, "") || "FLAME";
-  const previewNumber = codeNumber.trim().replace(/\D/g, "") || "980";
+  const previewPrefix = prefix.trim().toUpperCase().replace(/[^A-Z]/g, "") || "WORD";
+  const previewNumber = codeNumber.trim().replace(/\D/g, "") || "000";
   const previewCode = `${previewPrefix}-${previewNumber}`;
 
   const emailTrimmed = email.trim().toLowerCase();
@@ -315,7 +323,7 @@ export function TechTwinApp() {
 
       {/* Top minimal bar when signed in */}
       {student && step !== "loading" && (
-        <header className="relative z-20 mx-auto flex w-full max-w-xl items-center justify-between px-5 pt-5">
+        <header className="relative z-20 mx-auto flex w-full max-w-2xl items-center justify-between px-5 pt-5">
           <div className="truncate text-xs text-[#9ca6c0]">
             <span className="font-medium text-white/90">{student.fullName}</span>
             <span className="mx-1.5 opacity-40">•</span>
@@ -332,7 +340,7 @@ export function TechTwinApp() {
         </header>
       )}
 
-      <div className="relative z-10 mx-auto flex min-h-screen w-full max-w-xl flex-col items-center justify-center px-5 py-12">
+      <div className="relative z-10 mx-auto flex min-h-screen w-full max-w-2xl flex-col items-center px-5 py-12">
         {/* Hero Chrome Pixel-Bot Mascot Duo */}
         <motion.div
           initial={{ opacity: 0, y: 16 }}
@@ -350,13 +358,13 @@ export function TechTwinApp() {
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
-              className="mt-6 text-center text-sm tracking-widest uppercase text-[#9aa5c4]"
+              className="mt-6 text-center text-sm uppercase tracking-widest text-[#9aa5c4]"
             >
               Loading TechTwin...
             </motion.div>
           )}
 
-          {/* STEP 1: STUDENT PROFILE + STRICT @adypu.edu.in EMAIL */}
+          {/* STEP 1: STUDENT PROFILE + STRICT @adypu.edu.in EMAIL (NO OTP) */}
           {step === "email" && (
             <motion.section
               key="email"
@@ -373,11 +381,11 @@ export function TechTwinApp() {
                 TECH TWIN
               </h1>
               <p className="mt-2.5 max-w-sm text-sm text-[#c4cada]">
-                Verify your <span className="font-medium text-white">@adypu.edu.in</span> college email to lock your Twin Code and find your match.
+                Enter your <span className="font-medium text-white">@adypu.edu.in</span> college email to lock your Twin Code and find your match.
               </p>
 
               <form
-                onSubmit={handleRequestOtp}
+                onSubmit={handleLogin}
                 className="glass-panel mt-7 w-full max-w-md rounded-2xl p-6 text-left shadow-2xl"
               >
                 <div className="space-y-4">
@@ -420,7 +428,7 @@ export function TechTwinApp() {
                       autoComplete="email"
                       value={email}
                       onChange={(e) => setEmail(e.target.value)}
-                      placeholder="e26bxxxxxxx@adypu.edu.in"
+                      placeholder="yourname@adypu.edu.in"
                       className={`glass-input w-full rounded-xl px-4 py-3 text-sm text-white placeholder:text-white/30 ${
                         isEmailDomainWrong ? "!border-rose-400/70" : ""
                       }`}
@@ -442,7 +450,7 @@ export function TechTwinApp() {
                         Instagram or Phone
                       </span>
                       <span className="text-[10px] tracking-normal text-white/40">
-                        Optional • private until match
+                        Optional
                       </span>
                     </label>
                     <input
@@ -468,110 +476,19 @@ export function TechTwinApp() {
                   disabled={submitting || isEmailDomainWrong}
                   className="mt-5 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-white px-5 py-3 text-sm font-semibold text-[#07070c] transition hover:bg-[#e5eeff] active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-50"
                 >
-                  {submitting ? "Sending Code..." : "Verify Student Email"}
+                  {submitting ? "Continuing..." : "Continue to Twin Code"}
                   <ArrowRight className="h-4 w-4" />
                 </button>
 
                 <p className="mt-3.5 flex items-center justify-center gap-1.5 text-[11px] text-[#8d97b3]">
                   <Lock className="h-3 w-3" />
-                  One Twin Code per email ID. Details stay private until matched.
+                  One Twin Code per @adypu.edu.in email ID.
                 </p>
               </form>
             </motion.section>
           )}
 
-          {/* STEP 2: VERIFY 6-DIGIT OTP */}
-          {step === "otp" && (
-            <motion.section
-              key="otp"
-              initial={{ opacity: 0, y: 14 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -12 }}
-              transition={{ duration: 0.35 }}
-              className="flex w-full flex-col items-center text-center"
-            >
-              <p className="font-display text-xs font-medium uppercase tracking-[0.28em] text-[#d4d6e2]">
-                EMAIL VERIFICATION
-              </p>
-              <h2 className="mt-2 font-display text-3xl font-bold text-white">
-                Check your inbox
-              </h2>
-              <p className="mt-2 text-sm text-[#c4cada]">
-                Enter the 6-digit code for <span className="font-medium text-white">{email}</span>
-              </p>
-
-              <form
-                onSubmit={handleVerifyOtp}
-                className="glass-panel mt-7 w-full max-w-md rounded-2xl p-6 text-left shadow-2xl"
-              >
-                {devOtp && (
-                  <div className="mb-4 flex items-center justify-between rounded-xl border border-[#7aa2ff]/35 bg-[#7aa2ff]/10 px-3.5 py-2.5 text-xs text-[#c7d9ff]">
-                    <span>
-                      Local preview OTP:{" "}
-                      <strong className="font-display text-sm tracking-widest text-white">
-                        {devOtp}
-                      </strong>
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setOtp(devOtp)}
-                      className="rounded-md bg-[#7aa2ff]/25 px-2.5 py-1 text-[11px] font-semibold text-white transition hover:bg-[#7aa2ff]/40"
-                    >
-                      Autofill
-                    </button>
-                  </div>
-                )}
-
-                <label
-                  htmlFor="otp"
-                  className="mb-1.5 flex items-center gap-1.5 text-xs font-medium uppercase tracking-wider text-[#aeb7cf]"
-                >
-                  <KeyRound className="h-3.5 w-3.5 text-[#7aa2ff]" />
-                  6-Digit Code
-                </label>
-                <input
-                  id="otp"
-                  type="text"
-                  inputMode="numeric"
-                  maxLength={6}
-                  required
-                  value={otp}
-                  onChange={(e) => setOtp(e.target.value.replace(/\D/g, "").slice(0, 6))}
-                  placeholder="• • • • • •"
-                  className="glass-input w-full rounded-xl px-4 py-3.5 text-center font-display text-2xl font-bold tracking-[0.45em] text-white placeholder:tracking-[0.25em] placeholder:text-white/25"
-                />
-
-                {error && (
-                  <div className="mt-4 flex items-start gap-2 rounded-xl border border-rose-400/30 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-200">
-                    <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-300" />
-                    <span>{error}</span>
-                  </div>
-                )}
-
-                <button
-                  type="submit"
-                  disabled={submitting || otp.length !== 6}
-                  className="mt-5 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-white px-5 py-3 text-sm font-semibold text-[#07070c] transition hover:bg-[#e5eeff] disabled:opacity-50"
-                >
-                  {submitting ? "Verifying..." : "Continue to Twin Code"}
-                  <ArrowRight className="h-4 w-4" />
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setError(null);
-                    setStep("email");
-                  }}
-                  className="mt-3 w-full text-center text-xs text-[#9aa5c4] transition hover:text-white"
-                >
-                  Use a different @adypu.edu.in email
-                </button>
-              </form>
-            </motion.section>
-          )}
-
-          {/* STEP 3: TWO-STEP TWIN CODE ENTRY */}
+          {/* STEP 2: TWO-STEP TWIN CODE ENTRY (CAPITAL LETTERS ONLY, NO PRESETS) */}
           {step === "code" && (
             <motion.section
               key="code"
@@ -590,20 +507,20 @@ export function TechTwinApp() {
                 {previewCode}
               </h2>
               <p className="mt-2 text-sm text-[#c4cada]">
-                Enter the code word first, then your number.
+                Enter your code word in CAPITAL letters, then the number.
               </p>
 
               <form
                 onSubmit={handleOpenConfirm}
                 className="glass-panel mt-6 w-full max-w-md rounded-2xl p-6 text-left shadow-2xl"
               >
-                {/* Prefix selector + input */}
+                {/* Capital letters input */}
                 <div>
                   <label
                     htmlFor="prefix"
                     className="mb-1.5 block text-xs font-medium uppercase tracking-wider text-[#aeb7cf]"
                   >
-                    1. Code Word (e.g. FLAME, STORM)
+                    1. Code Word (CAPITAL LETTERS ONLY)
                   </label>
                   <input
                     id="prefix"
@@ -614,29 +531,9 @@ export function TechTwinApp() {
                     onChange={(e) =>
                       setPrefix(e.target.value.toUpperCase().replace(/[^A-Z]/g, ""))
                     }
-                    placeholder="FLAME"
-                    className="glass-input w-full rounded-xl px-4 py-3 font-display text-lg font-bold uppercase tracking-wider text-white placeholder:text-white/25"
+                    placeholder="CAPITAL LETTERS"
+                    className="glass-input w-full rounded-xl px-4 py-3 font-display text-lg font-bold uppercase tracking-[0.12em] text-white placeholder:text-white/25"
                   />
-
-                  <div className="mt-2.5 flex flex-wrap gap-1.5">
-                    {CODE_PREFIX_SUGGESTIONS.slice(0, 8).map((word) => {
-                      const active = prefix === word;
-                      return (
-                        <button
-                          key={word}
-                          type="button"
-                          onClick={() => setPrefix(word)}
-                          className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold tracking-wider transition ${
-                            active
-                              ? "border-[#7aa2ff]/80 bg-[#7aa2ff]/20 text-white"
-                              : "border-white/10 bg-white/[0.03] text-[#aeb7cf] hover:border-white/25 hover:text-white"
-                          }`}
-                        >
-                          {word}
-                        </button>
-                      );
-                    })}
-                  </div>
                 </div>
 
                 {/* Number input */}
@@ -657,7 +554,7 @@ export function TechTwinApp() {
                     onChange={(e) =>
                       setCodeNumber(e.target.value.replace(/\D/g, "").slice(0, 4))
                     }
-                    placeholder="980"
+                    placeholder="000"
                     className="glass-input w-full rounded-xl px-4 py-3 font-display text-lg font-bold tracking-[0.2em] text-white placeholder:text-white/25"
                   />
                 </div>
@@ -681,7 +578,7 @@ export function TechTwinApp() {
             </motion.section>
           )}
 
-          {/* STEP 4A: WAITING POSTER VIEW (matches reference image exactly) */}
+          {/* STEP 3A: WAITING POSTER VIEW */}
           {step === "waiting" && entry && (
             <motion.section
               key="waiting"
@@ -707,7 +604,7 @@ export function TechTwinApp() {
               </p>
 
               <div className="mt-6 inline-flex items-center gap-2 rounded-full border border-[#7aa2ff]/30 bg-[#7aa2ff]/10 px-4 py-1.5 text-xs font-medium text-[#c5d8ff]">
-                <span className="h-2 w-2 rounded-full bg-[#7aa2ff] animate-pulse" />
+                <span className="h-2 w-2 animate-pulse rounded-full bg-[#7aa2ff]" />
                 Waiting for your twin to enter {entry.twinCode}
               </div>
 
@@ -722,12 +619,12 @@ export function TechTwinApp() {
                 className="mt-5 inline-flex items-center gap-1.5 text-xs text-[#9aa5c4] transition hover:text-white"
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />
-                Check if your twin matched
+                Refresh status &amp; board
               </button>
             </motion.section>
           )}
 
-          {/* STEP 4B: MATCHED REVEAL VIEW */}
+          {/* STEP 3B: MATCHED REVEAL VIEW */}
           {step === "matched" && entry && (
             <motion.section
               key="matched"
@@ -783,12 +680,189 @@ export function TechTwinApp() {
           )}
         </AnimatePresence>
 
-        {/* Subtle privacy-safe batch counter */}
-        <footer className="relative z-10 mt-10 text-center text-xs text-[#7f8aa8]">
-          {stats.matchedPairs} Tech {stats.matchedPairs === 1 ? "Twin" : "Twins"} matched
-          <span className="mx-2 opacity-40">•</span>
-          {stats.waitingCount} waiting
-        </footer>
+        {/* LIVE POSITIONS & BATCH BOARD (shows everyone and their position) */}
+        <section className="glass-panel relative z-10 mt-12 w-full rounded-2xl p-5 sm:p-6">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="font-display text-lg font-bold text-white">
+                Batch Positions
+              </h2>
+              <p className="text-xs text-[#9aa5c4]">
+                {stats.totalEntries} joined • {stats.matchedPairs} matched{" "}
+                {stats.matchedPairs === 1 ? "pair" : "pairs"} • {stats.waitingCount} waiting
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={handleRefreshStatus}
+              disabled={refreshing}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/[0.04] px-3 py-1.5 text-xs font-medium text-[#c5cee6] transition hover:border-[#7aa2ff]/50 hover:text-white"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />
+              Refresh
+            </button>
+          </div>
+
+          {/* Tabs */}
+          <div className="mt-4 flex gap-2 border-b border-white/10 pb-3">
+            <button
+              type="button"
+              onClick={() => setBoardTab("all")}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                boardTab === "all"
+                  ? "bg-white text-[#07070c]"
+                  : "bg-white/[0.04] text-[#aeb7cf] hover:text-white"
+              }`}
+            >
+              <Users className="h-3.5 w-3.5" />
+              All ({board.allStudents.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setBoardTab("matched")}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                boardTab === "matched"
+                  ? "bg-[#a9edd0] text-[#07070c]"
+                  : "bg-white/[0.04] text-[#aeb7cf] hover:text-white"
+              }`}
+            >
+              <Trophy className="h-3.5 w-3.5" />
+              Matched ({board.matchedPairs.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setBoardTab("waiting")}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                boardTab === "waiting"
+                  ? "bg-[#7aa2ff] text-[#07070c]"
+                  : "bg-white/[0.04] text-[#aeb7cf] hover:text-white"
+              }`}
+            >
+              <Clock className="h-3.5 w-3.5" />
+              Waiting ({board.waitingList.length})
+            </button>
+          </div>
+
+          {/* Tab content */}
+          <div className="mt-4 space-y-2.5">
+            {boardTab === "all" && (
+              <>
+                {board.allStudents.length === 0 ? (
+                  <p className="py-6 text-center text-xs text-[#8d97b3]">
+                    No entries yet — be the first to lock your Twin Code!
+                  </p>
+                ) : (
+                  board.allStudents.map((item) => (
+                    <div
+                      key={`${item.email}-${item.position}`}
+                      className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/10 bg-white/[0.025] px-3.5 py-3"
+                    >
+                      <div className="flex min-w-0 items-center gap-3">
+                        <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-white/[0.06] font-display text-xs font-bold text-[#c7d9ff]">
+                          #{item.position}
+                        </span>
+                        <div className="min-w-0">
+                          <p className="truncate text-sm font-semibold text-white">
+                            {item.fullName}
+                          </p>
+                          <p className="truncate text-[11px] text-[#9aa5c4]">
+                            {item.email}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <span className="font-display text-xs font-bold tracking-wider text-white/90">
+                          {item.twinCode}
+                        </span>
+                        <span
+                          className={`rounded-full px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider ${
+                            item.status === "matched"
+                              ? "border border-[#a9edd0]/40 bg-[#a9edd0]/15 text-[#c7f9e3]"
+                              : "border border-[#7aa2ff]/35 bg-[#7aa2ff]/12 text-[#c5d8ff]"
+                          }`}
+                        >
+                          {item.status}
+                        </span>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </>
+            )}
+
+            {boardTab === "matched" && (
+              <>
+                {board.matchedPairs.length === 0 ? (
+                  <p className="py-6 text-center text-xs text-[#8d97b3]">
+                    No matched Tech Twin pairs yet.
+                  </p>
+                ) : (
+                  board.matchedPairs.map((pair) => (
+                    <div
+                      key={pair.twinCode}
+                      className="rounded-xl border border-[#a9edd0]/25 bg-[#a9edd0]/[0.05] px-4 py-3.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1.5 font-display text-xs font-bold text-[#c7f9e3]">
+                          <Trophy className="h-3.5 w-3.5" />
+                          Pair #{pair.position}
+                        </span>
+                        <span className="twin-code-gradient font-display text-sm font-bold tracking-wider">
+                          {pair.twinCode}
+                        </span>
+                      </div>
+                      <div className="mt-2 grid gap-2 sm:grid-cols-2">
+                        {pair.twins.map((twin) => (
+                          <div
+                            key={twin.email}
+                            className="rounded-lg bg-black/25 px-3 py-2 text-xs"
+                          >
+                            <p className="font-semibold text-white">{twin.fullName}</p>
+                            <p className="truncate text-[#9aa5c4]">{twin.email}</p>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  ))
+                )}
+              </>
+            )}
+
+            {boardTab === "waiting" && (
+              <>
+                {board.waitingList.length === 0 ? (
+                  <p className="py-6 text-center text-xs text-[#8d97b3]">
+                    Nobody is waiting right now.
+                  </p>
+                ) : (
+                  board.waitingList.map((item) => (
+                    <div
+                      key={item.email}
+                      className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/10 bg-white/[0.025] px-3.5 py-3"
+                    >
+                      <div className="flex min-w-0 items-center gap-3">
+                        <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[#7aa2ff]/15 font-display text-xs font-bold text-[#c5d8ff]">
+                          #{item.position}
+                        </span>
+                        <div className="min-w-0">
+                          <p className="truncate text-sm font-semibold text-white">
+                            {item.fullName}
+                          </p>
+                          <p className="truncate text-[11px] text-[#9aa5c4]">
+                            {item.email}
+                          </p>
+                        </div>
+                      </div>
+                      <span className="font-display text-xs font-bold tracking-wider text-[#c5d8ff]">
+                        {item.twinCode}
+                      </span>
+                    </div>
+                  ))
+                )}
+              </>
+            )}
+          </div>
+        </section>
       </div>
 
       {/* Confirmation modal before permanently locking Twin Code */}

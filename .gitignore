@@ -8,7 +8,7 @@
 /out/
 
 # local database & secrets
-/data/*.json
+/data/
 .env*.local
 .env
 
