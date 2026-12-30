@@ -6,10 +6,18 @@ import {
   validateFullName,
 } from "@/lib/validation";
 import { ensureSchema, getSql, type StudentRow, type TwinEntryRow } from "@/lib/db";
+import { isSmtpConfigured } from "@/lib/mailer";
 import { setSessionCookie } from "@/lib/session";
 
 export async function POST(request: Request) {
   try {
+    if (isSmtpConfigured()) {
+      return NextResponse.json(
+        { error: "Please verify your email with the 6-digit OTP code." },
+        { status: 403 }
+      );
+    }
+
     const body = (await request.json()) as {
       email?: string;
       fullName?: string;

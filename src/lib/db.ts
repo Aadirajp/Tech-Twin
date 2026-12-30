@@ -23,6 +23,15 @@ export interface TwinEntryRow {
   matched_at: string | null;
 }
 
+export interface OtpCodeRow {
+  email: string;
+  code_hash: string;
+  full_name: string;
+  contact_handle: string | null;
+  expires_at: string;
+  attempts: number;
+}
+
 function getDatabaseUrl(): string {
   const url = process.env.DATABASE_URL;
   if (!url) {
@@ -64,6 +73,17 @@ export async function ensureSchema(): Promise<void> {
           matched_with_id UUID REFERENCES twin_entries(id),
           created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
           matched_at TIMESTAMPTZ
+        )
+      `;
+      await sql`
+        CREATE TABLE IF NOT EXISTS otp_codes (
+          email TEXT PRIMARY KEY,
+          code_hash TEXT NOT NULL,
+          full_name TEXT NOT NULL,
+          contact_handle TEXT,
+          expires_at TIMESTAMPTZ NOT NULL,
+          attempts INT NOT NULL DEFAULT 0,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT now()
         )
       `;
       await sql`

@@ -16,6 +16,7 @@ import {
   Users,
   Trophy,
   Clock,
+  KeyRound,
 } from "lucide-react";
 import { PixelGridBackground } from "./PixelGridBackground";
 import { TwinBotsMascot } from "./TwinBotsMascot";
@@ -83,7 +84,7 @@ interface BoardData {
   allStudents: BoardStudentItem[];
 }
 
-type Step = "loading" | "email" | "code" | "waiting" | "matched";
+type Step = "loading" | "email" | "otp" | "code" | "waiting" | "matched";
 type BoardTab = "all" | "matched" | "waiting";
 
 export function TechTwinApp() {
@@ -104,9 +105,11 @@ export function TechTwinApp() {
   const [boardTab, setBoardTab] = useState<BoardTab>("all");
 
   // Form states
+  const [otpEnabled, setOtpEnabled] = useState(false);
   const [fullName, setFullName] = useState("");
   const [email, setEmail] = useState("");
   const [contactHandle, setContactHandle] = useState("");
+  const [otp, setOtp] = useState("");
 
   const [prefix, setPrefix] = useState("");
   const [codeNumber, setCodeNumber] = useState("");
@@ -169,6 +172,10 @@ export function TechTwinApp() {
   }, []);
 
   useEffect(() => {
+    fetch("/api/auth/config", { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : { otpEnabled: false }))
+      .then((d: { otpEnabled?: boolean }) => setOtpEnabled(Boolean(d.otpEnabled)))
+      .catch(() => setOtpEnabled(false));
     fetchSession();
     fetchStatsAndBoard();
   }, [fetchSession, fetchStatsAndBoard]);
@@ -190,6 +197,31 @@ export function TechTwinApp() {
 
     setSubmitting(true);
     try {
+      if (otpEnabled) {
+        const res = await fetch("/api/auth/request-otp", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            fullName: fullName.trim(),
+            email: emailCheck.email,
+            contactHandle: contactHandle.trim(),
+          }),
+        });
+        const data = (await res.json()) as {
+          ok?: boolean;
+          error?: string;
+          email?: string;
+        };
+        if (!res.ok) {
+          setError(data.error ?? "Unable to send OTP email.");
+          return;
+        }
+        setEmail(data.email ?? emailCheck.email);
+        setOtp("");
+        setStep("otp");
+        return;
+      }
+
       const res = await fetch("/api/auth/login", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -215,6 +247,56 @@ export function TechTwinApp() {
       setStudent(data.student ?? null);
       setEntry(data.entry ?? null);
       setPartner(data.partner ?? null);
+
+      if (!data.entry) {
+        setStep("code");
+      } else if (data.entry.status === "matched") {
+        setStep("matched");
+      } else {
+        setStep("waiting");
+      }
+      fetchStatsAndBoard();
+    } catch {
+      setError("Network error. Please try again.");
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleVerifyOtp(e: React.FormEvent) {
+    e.preventDefault();
+    setError(null);
+
+    const cleanOtp = otp.trim().replace(/\D/g, "");
+    if (cleanOtp.length !== 6) {
+      setError("Please enter the 6-digit verification code.");
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const res = await fetch("/api/auth/verify-otp", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email, otp: cleanOtp }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        error?: string;
+        student?: StudentInfo;
+        entry?: EntryInfo | null;
+        partner?: PartnerInfo | null;
+      };
+
+      if (!res.ok) {
+        setError(data.error ?? "Invalid verification code.");
+        return;
+      }
+
+      setStudent(data.student ?? null);
+      setEntry(data.entry ?? null);
+      setPartner(data.partner ?? null);
+      setOtp("");
 
       if (!data.entry) {
         setStep("code");
@@ -476,7 +558,13 @@ export function TechTwinApp() {
                   disabled={submitting || isEmailDomainWrong}
                   className="mt-5 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-white px-5 py-3 text-sm font-semibold text-[#07070c] transition hover:bg-[#e5eeff] active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-50"
                 >
-                  {submitting ? "Continuing..." : "Continue to Twin Code"}
+                  {submitting
+                    ? otpEnabled
+                      ? "Sending OTP..."
+                      : "Continuing..."
+                    : otpEnabled
+                      ? "Send Verification OTP"
+                      : "Continue to Twin Code"}
                   <ArrowRight className="h-4 w-4" />
                 </button>
 
@@ -484,6 +572,80 @@ export function TechTwinApp() {
                   <Lock className="h-3 w-3" />
                   One Twin Code per @adypu.edu.in email ID.
                 </p>
+              </form>
+            </motion.section>
+          )}
+
+          {/* STEP 1B: 6-DIGIT EMAIL OTP VERIFICATION (auto-enabled when SMTP is configured) */}
+          {step === "otp" && (
+            <motion.section
+              key="otp"
+              initial={{ opacity: 0, y: 14 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -12 }}
+              transition={{ duration: 0.35 }}
+              className="flex w-full flex-col items-center text-center"
+            >
+              <p className="font-display text-xs font-medium uppercase tracking-[0.28em] text-[#d4d6e2]">
+                EMAIL VERIFICATION
+              </p>
+              <h2 className="mt-2 font-display text-3xl font-bold text-white">
+                Check your inbox
+              </h2>
+              <p className="mt-2 text-sm text-[#c4cada]">
+                We sent a 6-digit OTP to{" "}
+                <span className="font-medium text-white">{email}</span>
+              </p>
+
+              <form
+                onSubmit={handleVerifyOtp}
+                className="glass-panel mt-7 w-full max-w-md rounded-2xl p-6 text-left shadow-2xl"
+              >
+                <label
+                  htmlFor="otp"
+                  className="mb-1.5 flex items-center gap-1.5 text-xs font-medium uppercase tracking-wider text-[#aeb7cf]"
+                >
+                  <KeyRound className="h-3.5 w-3.5 text-[#7aa2ff]" />
+                  6-Digit Code
+                </label>
+                <input
+                  id="otp"
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={6}
+                  required
+                  value={otp}
+                  onChange={(e) => setOtp(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                  placeholder="• • • • • •"
+                  className="glass-input w-full rounded-xl px-4 py-3.5 text-center font-display text-2xl font-bold tracking-[0.45em] text-white placeholder:tracking-[0.25em] placeholder:text-white/25"
+                />
+
+                {error && (
+                  <div className="mt-4 flex items-start gap-2 rounded-xl border border-rose-400/30 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-200">
+                    <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-300" />
+                    <span>{error}</span>
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={submitting || otp.length !== 6}
+                  className="mt-5 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-white px-5 py-3 text-sm font-semibold text-[#07070c] transition hover:bg-[#e5eeff] disabled:opacity-50"
+                >
+                  {submitting ? "Verifying..." : "Verify & Continue"}
+                  <ArrowRight className="h-4 w-4" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setError(null);
+                    setStep("email");
+                  }}
+                  className="mt-3 w-full text-center text-xs text-[#9aa5c4] transition hover:text-white"
+                >
+                  Use a different email / resend OTP
+                </button>
               </form>
             </motion.section>
           )}
