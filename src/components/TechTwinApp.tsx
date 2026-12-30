@@ -428,7 +428,7 @@ export function TechTwinApp() {
                       autoComplete="email"
                       value={email}
                       onChange={(e) => setEmail(e.target.value)}
-                      placeholder="yourname@adypu.edu.in"
+                      placeholder="e26bxxxxxxx@adypu.edu.in"
                       className={`glass-input w-full rounded-xl px-4 py-3 text-sm text-white placeholder:text-white/30 ${
                         isEmailDomainWrong ? "!border-rose-400/70" : ""
                       }`}
