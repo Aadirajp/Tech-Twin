@@ -19,6 +19,13 @@ function getSecret(): string {
   if (process.env.SESSION_SECRET && process.env.SESSION_SECRET.length >= 16) {
     return process.env.SESSION_SECRET;
   }
+  // Derive a stable signing key across all serverless instances when SESSION_SECRET isn't set
+  if (process.env.DATABASE_URL) {
+    return crypto
+      .createHash("sha256")
+      .update(`techtwin-session-v1:${process.env.DATABASE_URL}`)
+      .digest("hex");
+  }
   if (!fs.existsSync(DATA_DIR)) {
     fs.mkdirSync(DATA_DIR, { recursive: true });
   }
