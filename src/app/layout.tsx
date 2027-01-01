@@ -15,9 +15,26 @@ const spaceGrotesk = Space_Grotesk({
 });
 
 export const metadata: Metadata = {
+  metadataBase: new URL("https://techtwin-adypu.vercel.app"),
   title: "TechTwin — Find Your Batch Tech Twin",
   description:
-    "Verify your @adypu.edu.in email, lock your Twin Code, and discover your Tech Twin.",
+    "Verify your @adypu.edu.in email, lock your Twin Code, chat privately, and discover your Tech Twin.",
+  openGraph: {
+    title: "TechTwin — Find Your Batch Tech Twin",
+    description:
+      "Verify your @adypu.edu.in email, lock your Twin Code, chat privately, and discover your Tech Twin.",
+    url: "https://techtwin-adypu.vercel.app",
+    siteName: "TechTwin",
+    images: [{ url: "/logo.jpg", width: 1024, height: 1024, alt: "TechTwin Logo" }],
+    type: "website",
+  },
+  twitter: {
+    card: "summary",
+    title: "TechTwin — Find Your Batch Tech Twin",
+    description:
+      "Verify your @adypu.edu.in email, lock your Twin Code, and chat privately with your Tech Twin.",
+    images: ["/logo.jpg"],
+  },
 };
 
 export default function RootLayout({
