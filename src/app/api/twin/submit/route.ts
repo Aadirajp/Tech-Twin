@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { NextResponse } from "next/server";
 import { getSession } from "@/lib/session";
 import { ensureSchema, getSql, type StudentRow, type TwinEntryRow } from "@/lib/db";
+import { isSmtpConfigured, sendMatchEmail } from "@/lib/mailer";
 import { validateTwinCode } from "@/lib/validation";
 
 export async function POST(request: Request) {
@@ -110,6 +111,28 @@ export async function POST(request: Request) {
             matched_at = ${now}
         WHERE id = ${waitingTwin.id} AND status = 'waiting'
       `;
+
+      // Automatically send themed match emails to both twins (best-effort)
+      if (isSmtpConfigured()) {
+        await Promise.allSettled([
+          sendMatchEmail({
+            toEmail: student.email,
+            recipientName: student.full_name,
+            partnerName: waitingTwin.full_name,
+            partnerEmail: waitingTwin.email,
+            partnerContact: waitingTwin.contact_handle,
+            twinCode: codeCheck.twinCode,
+          }),
+          sendMatchEmail({
+            toEmail: waitingTwin.email,
+            recipientName: waitingTwin.full_name,
+            partnerName: student.full_name,
+            partnerEmail: student.email,
+            partnerContact: student.contact_handle,
+            twinCode: codeCheck.twinCode,
+          }),
+        ]);
+      }
 
       return NextResponse.json({
         ok: true,
