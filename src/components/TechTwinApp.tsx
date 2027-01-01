@@ -21,6 +21,7 @@ import {
 import { PixelGridBackground } from "./PixelGridBackground";
 import { TwinBotsMascot } from "./TwinBotsMascot";
 import { StoryCard } from "./StoryCard";
+import { TwinChat } from "./TwinChat";
 import { validateAdypuEmail } from "@/lib/validation";
 
 interface StudentInfo {
@@ -1079,6 +1080,10 @@ export function TechTwinApp() {
           </motion.div>
         )}
       </AnimatePresence>
+      {/* Right-side floating Chat button + slide-over drawer (fixed to viewport) */}
+      {step === "matched" && entry && partner && (
+        <TwinChat twinCode={entry.twinCode} partnerName={partner.fullName} />
+      )}
     </main>
   );
 }

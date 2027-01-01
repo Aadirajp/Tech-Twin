@@ -32,6 +32,15 @@ export interface OtpCodeRow {
   attempts: number;
 }
 
+export interface ChatMessageRow {
+  id: string;
+  pair_code: string;
+  sender_email: string;
+  sender_name: string;
+  body: string;
+  created_at: string;
+}
+
 function getDatabaseUrl(): string {
   const url = process.env.DATABASE_URL;
   if (!url) {
@@ -88,6 +97,19 @@ export async function ensureSchema(): Promise<void> {
       `;
       await sql`
         CREATE INDEX IF NOT EXISTS idx_twin_entries_code ON twin_entries(twin_code)
+      `;
+      await sql`
+        CREATE TABLE IF NOT EXISTS chat_messages (
+          id UUID PRIMARY KEY,
+          pair_code TEXT NOT NULL,
+          sender_email TEXT NOT NULL,
+          sender_name TEXT NOT NULL,
+          body TEXT NOT NULL,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+        )
+      `;
+      await sql`
+        CREATE INDEX IF NOT EXISTS idx_chat_messages_pair ON chat_messages(pair_code, created_at)
       `;
     })().catch((err) => {
       schemaReadyPromise = null;

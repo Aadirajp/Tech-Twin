@@ -12,6 +12,7 @@
 .neon
 .env*.local
 .env
+*.xlsx
 
 # misc
 .DS_Store
